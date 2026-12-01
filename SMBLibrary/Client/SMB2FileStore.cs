@@ -323,6 +323,11 @@ namespace SMBLibrary.Client
             ioRequest = null;
             if (response != null)
             {
+                if (response.Header.Status == NTStatus.STATUS_SUCCESS && response is ChangeNotifyResponse changeNotifyResponse)
+                {
+                    onNotifyChangeCompleted(response.Header.Status, changeNotifyResponse.OutputBuffer, context);
+                    return response.Header.Status;
+                }
                 if (response.Header.IsAsync && response.Header.Status == NTStatus.STATUS_PENDING)
                 {
                     ioRequest = response.Header.AsyncID;
