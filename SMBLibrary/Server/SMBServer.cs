@@ -312,7 +312,7 @@ namespace SMBLibrary.Server
                     break;
                 }
 
-                if (packet != null)
+                if (packet != null && !TryQueueTreeRequest(packet, state))
                 {
                     ProcessPacket(packet, ref state);
                 }

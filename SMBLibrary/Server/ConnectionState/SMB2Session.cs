@@ -33,6 +33,9 @@ namespace SMBLibrary.Server
         // Key is the volatile portion of the FileID
         private Dictionary<ulong, OpenSearch> m_openSearches = new Dictionary<ulong, OpenSearch>();
 
+        // Key is TreeID
+        private Dictionary<uint, TreeRequestQueue> m_treeRequestQueues = new Dictionary<uint, TreeRequestQueue>();
+
         public SMB2Session(SMB2ConnectionState connection, ulong sessionID, string userName, string machineName, byte[] sessionKey, object accessToken, bool signingRequired, byte[] signingKey)
         {
             m_connection = connection;
@@ -164,7 +167,10 @@ namespace SMBLibrary.Server
             {
                 m_openFiles.Remove(fileID.Volatile);
             }
-            m_openSearches.Remove(fileID.Volatile);
+            lock (m_openSearches)
+            {
+                m_openSearches.Remove(fileID.Volatile);
+            }
         }
 
         public List<OpenFileInformation> GetOpenFilesInformation()
@@ -183,20 +189,74 @@ namespace SMBLibrary.Server
         public OpenSearch AddOpenSearch(FileID fileID, List<QueryDirectoryFileInformation> entries, int enumerationLocation)
         {
             OpenSearch openSearch = new OpenSearch(entries, enumerationLocation);
-            m_openSearches.Add(fileID.Volatile, openSearch);
+            lock (m_openSearches)
+            {
+                m_openSearches.Add(fileID.Volatile, openSearch);
+            }
             return openSearch;
         }
 
         public OpenSearch GetOpenSearch(FileID fileID)
         {
             OpenSearch openSearch;
-            m_openSearches.TryGetValue(fileID.Volatile, out openSearch);
+            lock (m_openSearches)
+            {
+                m_openSearches.TryGetValue(fileID.Volatile, out openSearch);
+            }
             return openSearch;
         }
 
         public void RemoveOpenSearch(FileID fileID)
         {
-            m_openSearches.Remove(fileID.Volatile);
+            lock (m_openSearches)
+            {
+                m_openSearches.Remove(fileID.Volatile);
+            }
+        }
+
+        /// <summary>
+        /// Adds a request chain to the tree's queue.
+        /// Returns true if the caller should start processing the queue (i.e. no thread is currently processing it).
+        /// </summary>
+        public bool EnqueueTreeRequest(uint treeID, List<SMB2Command> requestChain)
+        {
+            lock (m_treeRequestQueues)
+            {
+                TreeRequestQueue queue;
+                if (!m_treeRequestQueues.TryGetValue(treeID, out queue))
+                {
+                    queue = new TreeRequestQueue();
+                    m_treeRequestQueues.Add(treeID, queue);
+                }
+                queue.Requests.Enqueue(requestChain);
+                if (queue.IsProcessing)
+                {
+                    return false;
+                }
+                queue.IsProcessing = true;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Returns the next request chain of the tree, or null (and stops processing) if there are no more.
+        /// </summary>
+        public List<SMB2Command> DequeueTreeRequest(uint treeID)
+        {
+            lock (m_treeRequestQueues)
+            {
+                TreeRequestQueue queue;
+                if (!m_treeRequestQueues.TryGetValue(treeID, out queue))
+                {
+                    return null;
+                }
+                if (queue.Requests.Count == 0)
+                {
+                    m_treeRequestQueues.Remove(treeID);
+                    return null;
+                }
+                return queue.Requests.Dequeue();
+            }
         }
 
         /// <summary>
@@ -204,7 +264,11 @@ namespace SMBLibrary.Server
         /// </summary>
         public void Close()
         {
-            List<uint> treeIDList = new List<uint>(m_connectedTrees.Keys);
+            List<uint> treeIDList;
+            lock (m_connectedTrees)
+            {
+                treeIDList = new List<uint>(m_connectedTrees.Keys);
+            }
             foreach (uint treeID in treeIDList)
             {
                 DisconnectTree(treeID);
